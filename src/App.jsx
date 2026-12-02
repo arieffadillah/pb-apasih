@@ -338,6 +338,93 @@ const generateKasPDF = async (filterMonth, transactions, balance) => {
   }
 };
 
+// Helper untuk membuat file PDF Rekap Pembayaran Iuran Bulanan Member
+const generateMemberIuranPDF = async (monthStr, jadwal, billingList, paymentsMap) => {
+  try {
+    await loadPdfScripts();
+    const jsPDFClass = window.jspdf?.jsPDF || window.jsPDF;
+    if (!jsPDFClass) return false;
+    const doc = new jsPDFClass();
+
+    const dateObj = new Date(`${monthStr}-01`);
+    const monthTitle = isNaN(dateObj.getTime())
+      ? monthStr
+      : dateObj.toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
+
+    doc.setFontSize(13);
+    doc.setFont('helvetica', 'bold');
+    doc.text(`REKAP PEMBAYARAN IURAN BULAN ${safeString(monthTitle).toUpperCase()} (${safeString(jadwal).toUpperCase()})`, 14, 18);
+
+    const tableColumn = ["No", "Nama Member", "Jumlah Iuran", "Metode Pembayaran"];
+    const tableRows = [];
+
+    (billingList || []).forEach((item, idx) => {
+      const method = safeString(paymentsMap?.[item.id]) || 'Belum Bayar';
+      tableRows.push([
+        idx + 1,
+        safeString(item.name),
+        `Rp ${(item.fee || 0).toLocaleString('id-ID')}`,
+        method
+      ]);
+    });
+
+    if (typeof doc.autoTable === 'function') {
+      doc.autoTable({
+        head: [tableColumn],
+        body: tableRows,
+        startY: 25,
+        theme: 'grid',
+        headStyles: { fillColor: [30, 58, 138], textColor: 255, fontStyle: 'bold' },
+        styles: { fontSize: 9, cellPadding: 2.5 },
+        columnStyles: {
+          0: { cellWidth: 12, halign: 'center' },
+          2: { halign: 'right', fontStyle: 'bold' },
+          3: { halign: 'center' }
+        }
+      });
+    } else {
+      let yPos = 28;
+      doc.setFontSize(9);
+      tableRows.forEach(r => {
+        doc.text(`${r[0]}. ${r[1]} - ${r[2]} [${r[3]}]`, 14, yPos);
+        yPos += 6;
+      });
+      doc.lastAutoTable = { finalY: yPos };
+    }
+
+    const totalTagihan = (billingList || []).reduce((acc, m) => acc + (m.fee || 0), 0);
+    const totalCash = (billingList || []).filter(m => safeString(paymentsMap?.[m.id]) === 'Cash').reduce((acc, m) => acc + (m.fee || 0), 0);
+    const totalQR = (billingList || []).filter(m => safeString(paymentsMap?.[m.id]) === 'QR').reduce((acc, m) => acc + (m.fee || 0), 0);
+    const totalTrf = (billingList || []).filter(m => safeString(paymentsMap?.[m.id]) === 'Trf').reduce((acc, m) => acc + (m.fee || 0), 0);
+    const totalGopay = (billingList || []).filter(m => safeString(paymentsMap?.[m.id]) === 'Gopay').reduce((acc, m) => acc + (m.fee || 0), 0);
+    const totalTerkumpul = totalCash + totalQR + totalTrf + totalGopay;
+    const totalBelumBayar = totalTagihan - totalTerkumpul;
+
+    const finalY = (doc.lastAutoTable?.finalY || 100) + 10;
+
+    doc.setFontSize(10);
+    doc.setFont('helvetica', 'bold');
+    doc.text(`REKAP PEMBAYARAN IURAN:`, 14, finalY);
+    doc.text(`• Total Target Iuran : Rp ${totalTagihan.toLocaleString('id-ID')}`, 14, finalY + 6);
+    doc.text(`• Total Uang Masuk   : Rp ${totalTerkumpul.toLocaleString('id-ID')}`, 14, finalY + 12);
+
+    doc.setFontSize(9);
+    doc.setFont('helvetica', 'bold');
+    doc.text(`RINCIAN METODE PEMBAYARAN:`, 14, finalY + 20);
+    doc.setFont('helvetica', 'normal');
+    doc.text(`• Cash        : Rp ${totalCash.toLocaleString('id-ID')}`, 18, finalY + 26);
+    doc.text(`• QR          : Rp ${totalQR.toLocaleString('id-ID')}`, 18, finalY + 31);
+    doc.text(`• Trf         : Rp ${totalTrf.toLocaleString('id-ID')}`, 18, finalY + 36);
+    doc.text(`• Gopay       : Rp ${totalGopay.toLocaleString('id-ID')}`, 18, finalY + 41);
+    doc.text(`• Belum Bayar : Rp ${totalBelumBayar.toLocaleString('id-ID')}`, 18, finalY + 46);
+
+    doc.save(`Rekap_Iuran_${safeString(jadwal).replace(/ /g, '_')}_${monthStr}.pdf`);
+    return true;
+  } catch (err) {
+    console.error("Member Iuran PDF generation failed", err);
+  }
+};
+
 // --- Komponen UI Reusable ---
 const Modal = ({ isOpen, title, message, onConfirm, onCancel, confirmText = "Ya", isAlert = false }) => {
   if (!isOpen) return null;
@@ -564,19 +651,34 @@ const CustomCalendarModal = ({ isOpen, onClose, selectedDate, onSelectDate, acti
 
 // --- 1. Member View ---
 const MemberView = ({ user, settings, isMember = false }) => {
+  const todayMonth = new Date().toLocaleDateString('en-CA').slice(0, 7);
+  const [subTab, setSubTab] = useState('daftar');
   const [members, setMembers] = useState([]);
+  const [isLoading, setIsLoading] = useState(true);
+
+  // State Sub-Menu Tambah
   const [newName, setNewName] = useState('');
   const [newJadwal, setNewJadwal] = useState('Jadwal 1');
-  const [isLoading, setIsLoading] = useState(true);
-  
-  const [viewJadwal, setViewJadwal] = useState('');
+  const [newStartMonth, setNewStartMonth] = useState(todayMonth);
+  const [addSuccessMsg, setAddSuccessMsg] = useState('');
+
+  // State Sub-Menu Daftar
+  const [viewJadwal, setViewJadwal] = useState('Jadwal 1');
+  const [viewMonth, setViewMonth] = useState(todayMonth);
   const [editingId, setEditingId] = useState(null);
   const [editName, setEditName] = useState('');
   const [editJadwal, setEditJadwal] = useState('');
   const [deleteModal, setDeleteModal] = useState({ isOpen: false, id: null });
 
+  // State Sub-Menu Pembayaran
+  const [payJadwal, setPayJadwal] = useState('Jadwal 1');
+  const [payMonth, setPayMonth] = useState(todayMonth);
+  const [iuranPayments, setIuranPayments] = useState({});
+  const [isGeneratingPDF, setIsGeneratingPDF] = useState(false);
+
   const availableSchedules = Array.from({ length: settings?.jumlahJadwal || 2 }, (_, i) => `Jadwal ${i + 1}`);
 
+  // Ambil daftar member dari Firestore
   useEffect(() => {
     if (!db) return;
     const membersRef = collection(db, 'artifacts', appId, 'public', 'data', 'members');
@@ -584,10 +686,12 @@ const MemberView = ({ user, settings, isMember = false }) => {
       const membersData = [];
       snapshot.forEach((docSnap) => {
         const d = docSnap.data() || {};
+        const fallbackMonth = new Date(d.createdAt || Date.now()).toLocaleDateString('en-CA').slice(0, 7);
         membersData.push({
           id: docSnap.id,
           name: safeString(d.name),
           jadwal: safeString(d.jadwal),
+          startMonth: safeString(d.startMonth) || fallbackMonth,
           createdAt: d.createdAt || Date.now()
         });
       });
@@ -601,14 +705,37 @@ const MemberView = ({ user, settings, isMember = false }) => {
     return () => unsubscribe();
   }, []);
 
+  // Ambil data pembayaran iuran bulanan berdasarkan bulan & jadwal yang dipilih
+  useEffect(() => {
+    if (!db || !payMonth || !payJadwal) return;
+    const docId = `${payMonth}_${payJadwal.replace(/\s+/g, '_')}`;
+    const payDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'member_payments', docId);
+    const unsubscribe = onSnapshot(payDocRef, (docSnap) => {
+      if (docSnap.exists()) {
+        setIuranPayments(docSnap.data().payments || {});
+      } else {
+        setIuranPayments({});
+      }
+    }, (err) => console.error("Member Payment Error:", err));
+    return () => unsubscribe();
+  }, [payMonth, payJadwal]);
+
   const addMember = async (e) => {
     e.preventDefault();
     if (!newName.trim() || !db || isMember) return;
     try {
       const membersRef = collection(db, 'artifacts', appId, 'public', 'data', 'members');
-      await addDoc(membersRef, { name: newName.trim(), jadwal: newJadwal, createdAt: Date.now() });
+      await addDoc(membersRef, {
+        name: newName.trim(),
+        jadwal: newJadwal,
+        startMonth: newStartMonth || todayMonth,
+        createdAt: Date.now()
+      });
       setNewName('');
       setViewJadwal(newJadwal);
+      setViewMonth(newStartMonth || todayMonth);
+      setAddSuccessMsg('✅ Member berhasil ditambahkan!');
+      setTimeout(() => setAddSuccessMsg(''), 2500);
     } catch (err) { console.error(err); }
   };
 
@@ -616,7 +743,8 @@ const MemberView = ({ user, settings, isMember = false }) => {
     if (!db || !editName.trim() || isMember) return;
     try {
       await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'members', id), {
-        name: editName.trim(), jadwal: editJadwal
+        name: editName.trim(),
+        jadwal: editJadwal
       });
       setEditingId(null);
     } catch (err) { console.error(err); }
@@ -630,103 +758,293 @@ const MemberView = ({ user, settings, isMember = false }) => {
     } catch (err) { console.error(err); }
   };
 
-  const filteredMembers = viewJadwal ? members.filter(m => m.jadwal === viewJadwal) : [];
+  // Filter member untuk sub-menu Daftar (member bulan sebelumnya otomatis terbawa ke bulan-bulan berikutnya)
+  const daftarFilteredMembers = useMemo(() => {
+    if (!viewJadwal || !viewMonth) return [];
+    return members.filter(m => m.jadwal === viewJadwal && (!m.startMonth || m.startMonth <= viewMonth));
+  }, [members, viewJadwal, viewMonth]);
+
+  // Filter & hitung iuran member untuk sub-menu Pembayaran
+  const paymentBillingList = useMemo(() => {
+    if (!payJadwal || !payMonth) return [];
+    const fee = Number(settings?.hargaMember?.[payJadwal]) || 0;
+    return members
+      .filter(m => m.jadwal === payJadwal && (!m.startMonth || m.startMonth <= payMonth))
+      .map(m => ({
+        id: m.id,
+        name: m.name,
+        fee
+      }));
+  }, [members, payJadwal, payMonth, settings]);
+
+  const handleIuranPaymentChange = async (memberId, method) => {
+    if (!db || isMember) return;
+    const updated = { ...iuranPayments, [memberId]: method };
+    setIuranPayments(updated);
+    try {
+      const docId = `${payMonth}_${payJadwal.replace(/\s+/g, '_')}`;
+      await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'member_payments', docId), {
+        month: payMonth,
+        jadwal: payJadwal,
+        payments: updated,
+        updatedAt: Date.now()
+      }, { merge: true });
+    } catch (err) {
+      console.error("Save member payment error:", err);
+    }
+  };
+
+  const handleDownloadIuranPDF = async () => {
+    setIsGeneratingPDF(true);
+    await generateMemberIuranPDF(payMonth, payJadwal, paymentBillingList, iuranPayments);
+    setIsGeneratingPDF(false);
+  };
 
   if (isLoading) return <div className="text-center p-4">Loading data...</div>;
 
   return (
     <div className="animate-in fade-in duration-300">
-      <h2 className="text-lg font-bold mb-4 text-gray-800 flex items-center gap-2">
-        <Icon name="users" size={20} className="text-blue-600" /> Daftar Member
+      <h2 className="text-lg font-bold mb-3 text-gray-800 flex items-center gap-2">
+        <Icon name="users" size={20} className="text-blue-600" /> Manajemen Member
       </h2>
-      
-      {!isMember && (
-        <Card>
-          <h3 className="text-sm font-semibold mb-2 text-gray-700">Tambah Member Baru</h3>
-          <form onSubmit={addMember} className="flex flex-col gap-3">
-            <input 
-              type="text" 
-              placeholder="Nama Lengkap" 
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none text-sm"
-              required
-            />
-            <div className="flex gap-2">
-              <select 
-                value={newJadwal}
-                onChange={(e) => setNewJadwal(e.target.value)}
-                className="flex-1 p-3 border border-gray-300 rounded-lg bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none text-sm"
-              >
-                {availableSchedules.map(j => <option key={j} value={j}>{j}</option>)}
-              </select>
-              <button type="submit" className="bg-blue-600 text-white p-3 rounded-lg hover:bg-blue-700 flex items-center justify-center gap-1 font-medium px-6 text-sm">
-                <Icon name="plus" size={18} /> Tambah
-              </button>
+
+      {/* Navigasi Sub-Menu Member */}
+      <div className="flex bg-white rounded-xl p-1 shadow-sm mb-4 border border-gray-200">
+        {[
+          { id: 'tambah', label: 'Tambah' },
+          { id: 'daftar', label: 'Daftar' },
+          { id: 'pembayaran', label: 'Pembayaran' }
+        ].map(tab => (
+          <button
+            key={tab.id}
+            onClick={() => setSubTab(tab.id)}
+            className={`flex-1 py-2 px-2 text-xs font-semibold rounded-lg transition-all ${
+              subTab === tab.id ? 'bg-blue-100 text-blue-800 shadow-sm' : 'text-gray-500 hover:bg-gray-50'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* SUB-MENU 1: TAMBAH MEMBER */}
+      {subTab === 'tambah' && (
+        <Card className="animate-in fade-in duration-200">
+          <h3 className="text-sm font-bold mb-3 text-gray-700 border-b pb-2">Tambah Member Baru</h3>
+          {addSuccessMsg && (
+            <div className="bg-green-50 text-green-700 p-2.5 rounded-xl text-xs font-bold mb-3 border border-green-200 text-center">
+              {addSuccessMsg}
             </div>
+          )}
+          <form onSubmit={addMember} className="flex flex-col gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-gray-500 mb-1">Nama Lengkap</label>
+              <input 
+                type="text" 
+                placeholder="Masukkan nama member" 
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                className="w-full p-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-none text-sm"
+                required
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-semibold text-gray-500 mb-1">Pilih Jadwal</label>
+                <select 
+                  value={newJadwal}
+                  onChange={(e) => setNewJadwal(e.target.value)}
+                  className="w-full p-3 border border-gray-300 rounded-xl bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none text-sm font-semibold text-blue-900"
+                >
+                  {availableSchedules.map(j => <option key={j} value={j}>{j}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-gray-500 mb-1">Mulai Bulan</label>
+                <input
+                  type="month"
+                  value={newStartMonth}
+                  onChange={(e) => setNewStartMonth(e.target.value)}
+                  className="w-full p-3 border border-gray-300 rounded-xl bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none text-sm font-semibold text-gray-700"
+                  required
+                />
+              </div>
+            </div>
+            <button type="submit" className="w-full bg-blue-600 text-white p-3.5 rounded-xl hover:bg-blue-700 flex items-center justify-center gap-1.5 font-bold text-sm mt-1 shadow-md">
+              <Icon name="plus" size={18} /> Simpan Member Baru
+            </button>
           </form>
         </Card>
       )}
 
-      <Card className="bg-gray-50 border-gray-200">
-        <label className="block text-sm font-bold text-gray-700 mb-2">Pilih Jadwal:</label>
-        <select 
-          value={viewJadwal}
-          onChange={(e) => setViewJadwal(e.target.value)}
-          className="w-full p-3 border border-blue-300 rounded-lg bg-white text-blue-900 font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none shadow-sm text-sm"
-        >
-          <option value="">-- Pilih Jadwal --</option>
-          {availableSchedules.map(j => <option key={j} value={j}>{j}</option>)}
-        </select>
-      </Card>
-
-      {viewJadwal ? (
-        <div className="space-y-2 mt-2">
-          <p className="text-xs text-gray-500 mb-2 px-1">Total: <strong>{filteredMembers.length}</strong> orang di {viewJadwal}</p>
-          {filteredMembers.length === 0 ? (
-            <p className="text-center text-gray-500 py-8 bg-white rounded-xl border border-dashed">Belum ada member.</p>
-          ) : (
-            filteredMembers.map(member => (
-              <div key={member.id} className="p-3.5 bg-white rounded-xl border border-gray-100 shadow-sm">
-                {editingId === member.id && !isMember ? (
-                  <div className="flex flex-col gap-2">
-                    <input type="text" value={editName} onChange={(e) => setEditName(e.target.value)} className="p-2 text-sm border rounded" />
-                    <select value={editJadwal} onChange={(e) => setEditJadwal(e.target.value)} className="p-2 text-sm border rounded">
-                      {availableSchedules.map(j => <option key={j} value={j}>{j}</option>)}
-                    </select>
-                    <div className="flex gap-2 mt-1">
-                      <button onClick={() => saveEdit(member.id)} className="flex-1 bg-green-500 text-white p-2 rounded text-xs font-bold shadow-sm">Simpan</button>
-                      <button onClick={() => setEditingId(null)} className="flex-1 bg-gray-200 text-gray-700 p-2 rounded text-xs font-bold shadow-sm">Batal</button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <p className="font-semibold text-gray-800 text-sm">{safeString(member.name)}</p>
-                      <span className="text-[10px] px-2 py-0.5 rounded-full mt-1 inline-block bg-blue-50 text-blue-700 font-medium border border-blue-100">
-                        {safeString(member.jadwal)}
-                      </span>
-                    </div>
-                    {!isMember && (
-                      <div className="flex gap-1">
-                        <button onClick={() => { setEditingId(member.id); setEditName(member.name); setEditJadwal(member.jadwal); }} className="text-blue-500 p-2 hover:bg-blue-50 rounded-full">
-                          <Icon name="edit" size={16} />
-                        </button>
-                        <button onClick={() => setDeleteModal({ isOpen: true, id: member.id })} className="text-red-400 p-2 hover:bg-red-50 rounded-full">
-                          <Icon name="trash" size={16} />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
+      {/* SUB-MENU 2: DAFTAR MEMBER */}
+      {subTab === 'daftar' && (
+        <div className="animate-in fade-in duration-200">
+          <Card className="bg-gray-50 border-gray-200">
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1.5">Pilih Jadwal:</label>
+                <select 
+                  value={viewJadwal}
+                  onChange={(e) => setViewJadwal(e.target.value)}
+                  className="w-full p-2.5 border border-blue-300 rounded-xl bg-white text-blue-900 font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none shadow-sm text-xs"
+                >
+                  {availableSchedules.map(j => <option key={j} value={j}>{j}</option>)}
+                </select>
               </div>
-            ))
-          )}
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1.5">Pilih Bulan:</label>
+                <input
+                  type="month"
+                  value={viewMonth}
+                  onChange={(e) => setViewMonth(e.target.value)}
+                  className="w-full p-2.5 border border-blue-300 rounded-xl bg-white text-gray-800 font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none shadow-sm text-xs"
+                />
+              </div>
+            </div>
+          </Card>
+
+          <div className="space-y-2 mt-2">
+            <p className="text-xs text-gray-500 mb-2 px-1">
+              Total: <strong>{daftarFilteredMembers.length}</strong> member di <strong>{viewJadwal}</strong> ({viewMonth})
+            </p>
+            {daftarFilteredMembers.length === 0 ? (
+              <p className="text-center text-gray-500 py-8 bg-white rounded-xl border border-dashed text-sm">Belum ada member di bulan & jadwal ini.</p>
+            ) : (
+              daftarFilteredMembers.map(member => (
+                <div key={member.id} className="p-3.5 bg-white rounded-xl border border-gray-100 shadow-sm">
+                  {editingId === member.id && !isMember ? (
+                    <div className="flex flex-col gap-2">
+                      <input type="text" value={editName} onChange={(e) => setEditName(e.target.value)} className="p-2 text-sm border rounded" />
+                      <select value={editJadwal} onChange={(e) => setEditJadwal(e.target.value)} className="p-2 text-sm border rounded">
+                        {availableSchedules.map(j => <option key={j} value={j}>{j}</option>)}
+                      </select>
+                      <div className="flex gap-2 mt-1">
+                        <button onClick={() => saveEdit(member.id)} className="flex-1 bg-green-500 text-white p-2 rounded text-xs font-bold shadow-sm">Simpan</button>
+                        <button onClick={() => setEditingId(null)} className="flex-1 bg-gray-200 text-gray-700 p-2 rounded text-xs font-bold shadow-sm">Batal</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <p className="font-semibold text-gray-800 text-sm">{safeString(member.name)}</p>
+                        <div className="flex items-center gap-1.5 mt-1">
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 font-medium border border-blue-100">
+                            {safeString(member.jadwal)}
+                          </span>
+                          <span className="text-[10px] text-gray-400">
+                            Terdaftar: {safeString(member.startMonth)}
+                          </span>
+                        </div>
+                      </div>
+                      {!isMember && (
+                        <div className="flex gap-1">
+                          <button onClick={() => { setEditingId(member.id); setEditName(member.name); setEditJadwal(member.jadwal); }} className="text-blue-500 p-2 hover:bg-blue-50 rounded-full">
+                            <Icon name="edit" size={16} />
+                          </button>
+                          <button onClick={() => setDeleteModal({ isOpen: true, id: member.id })} className="text-red-400 p-2 hover:bg-red-50 rounded-full">
+                            <Icon name="trash" size={16} />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
         </div>
-      ) : (
-        <div className="text-center py-10 opacity-50">
-          <Icon name="users" size={40} className="mx-auto mb-3 text-gray-400" />
-          <p className="text-sm">Silakan pilih jadwal terlebih dahulu.</p>
+      )}
+
+      {/* SUB-MENU 3: PEMBAYARAN IURAN MEMBER */}
+      {subTab === 'pembayaran' && (
+        <div className="animate-in fade-in duration-200">
+          <Card className="bg-gray-50 border-gray-200 mb-3">
+            <div className="grid grid-cols-2 gap-2 mb-3">
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1.5">Pilih Jadwal:</label>
+                <select 
+                  value={payJadwal}
+                  onChange={(e) => setPayJadwal(e.target.value)}
+                  className="w-full p-2.5 border border-blue-300 rounded-xl bg-white text-blue-900 font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none shadow-sm text-xs"
+                >
+                  {availableSchedules.map(j => <option key={j} value={j}>{j}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1.5">Pilih Bulan:</label>
+                <input
+                  type="month"
+                  value={payMonth}
+                  onChange={(e) => setPayMonth(e.target.value)}
+                  className="w-full p-2.5 border border-blue-300 rounded-xl bg-white text-gray-800 font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none shadow-sm text-xs"
+                />
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleDownloadIuranPDF}
+              disabled={isGeneratingPDF || paymentBillingList.length === 0}
+              className="w-full bg-green-600 text-white p-3 rounded-xl font-bold flex justify-center items-center gap-2 hover:bg-green-700 shadow text-xs transition disabled:opacity-50"
+            >
+              <Icon name="download" size={16} /> {isGeneratingPDF ? 'Mencetak PDF...' : 'UNDUH PDF REKAP IURAN'}
+            </button>
+          </Card>
+
+          <Card className="p-0 overflow-hidden border-gray-200">
+            <div className="bg-gray-800 text-white p-3 text-center text-xs font-bold uppercase tracking-wider">
+              IURAN {safeString(payJadwal).toUpperCase()} • {payMonth}
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-gray-100 text-gray-600 uppercase">
+                  <tr>
+                    <th className="p-3">Nama</th>
+                    <th className="p-3 text-right">Iuran</th>
+                    <th className="p-3">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {paymentBillingList.length === 0 && (
+                    <tr>
+                      <td colSpan="3" className="text-center p-6 text-gray-500">
+                        Tidak ada member di jadwal dan bulan ini.
+                      </td>
+                    </tr>
+                  )}
+                  {paymentBillingList.map(item => {
+                    const currentMethod = safeString(iuranPayments[item.id]) || '';
+                    const isUnpaid = !currentMethod || currentMethod === 'Belum Bayar';
+
+                    return (
+                      <tr key={item.id} className={`border-b transition-colors ${isUnpaid ? 'bg-amber-50/90 border-amber-200' : 'bg-white border-gray-100'}`}>
+                        <td className="p-3 font-semibold text-gray-800">{safeString(item.name)}</td>
+                        <td className="p-3 text-right font-bold text-blue-900">{formatRp(item.fee)}</td>
+                        <td className="p-2">
+                          <select
+                            value={currentMethod}
+                            disabled={isMember}
+                            onChange={(e) => handleIuranPaymentChange(item.id, e.target.value)}
+                            className={`w-full p-2 border rounded font-semibold text-xs transition-colors ${
+                              isUnpaid
+                                ? 'bg-amber-100 text-amber-900 border-amber-300 focus:ring-amber-400'
+                                : 'bg-gray-50 text-gray-800 border-gray-200 focus:ring-blue-500'
+                            }`}
+                          >
+                            <option value="">-- Pilih --</option>
+                            <option value="Cash">Cash</option>
+                            <option value="QR">QR</option>
+                            <option value="Trf">Trf</option>
+                            <option value="Gopay">Gopay</option>
+                          </select>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </Card>
         </div>
       )}
 
@@ -1640,6 +1958,18 @@ const KasView = ({ user, isMember = false }) => {
     } catch (err) { console.error(err); }
   };
 
+  // Hitung saldo akumulatif dari seluruh bulan sebelumnya hingga bulan yang dipilih
+  const prevBalance = useMemo(() => {
+    return transactions
+      .filter(t => {
+        const txMonth = t.dateStr && typeof t.dateStr === 'string'
+          ? t.dateStr.slice(0, 7)
+          : `${new Date(t.timestamp || Date.now()).getFullYear()}-${String(new Date(t.timestamp || Date.now()).getMonth() + 1).padStart(2, '0')}`;
+        return txMonth < filterMonth;
+      })
+      .reduce((acc, curr) => curr.type === 'masuk' ? acc + (curr.amount || 0) : acc - (curr.amount || 0), 0);
+  }, [transactions, filterMonth]);
+
   const filtered = transactions.filter(t => {
     if (t.dateStr && typeof t.dateStr === 'string') {
       return t.dateStr.startsWith(filterMonth);
@@ -1647,7 +1977,9 @@ const KasView = ({ user, isMember = false }) => {
     const d = new Date(t.timestamp || Date.now());
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` === filterMonth;
   });
-  const balance = filtered.reduce((acc, curr) => curr.type === 'masuk' ? acc + (curr.amount || 0) : acc - (curr.amount || 0), 0);
+
+  const monthlyNet = filtered.reduce((acc, curr) => curr.type === 'masuk' ? acc + (curr.amount || 0) : acc - (curr.amount || 0), 0);
+  const balance = prevBalance + monthlyNet;
 
   const handleDownloadKasPDF = async () => {
     setIsGeneratingPDF(true);
@@ -1668,6 +2000,10 @@ const KasView = ({ user, isMember = false }) => {
       <div className={`rounded-2xl p-6 text-white shadow-lg mb-6 ${balance >= 0 ? 'bg-gradient-to-br from-blue-700 to-blue-900' : 'bg-gradient-to-br from-red-500 to-red-700'}`}>
         <p className="text-white/80 text-xs font-bold uppercase tracking-wider mb-1">Saldo Kas Bulan Ini</p>
         <h3 className="text-3xl font-black">{formatRp(balance)}</h3>
+        <div className="mt-3 pt-2.5 border-t border-white/20 flex justify-between text-[11px] text-white/90">
+          <span>Saldo Bulan Lalu: <strong>{formatRp(prevBalance)}</strong></span>
+          <span>Mutasi Bulan Ini: <strong>{monthlyNet >= 0 ? '+' : ''}{formatRp(monthlyNet)}</strong></span>
+        </div>
       </div>
 
       {!isMember && (
