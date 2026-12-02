@@ -1584,11 +1584,16 @@ const MatchPlay = ({ user, session, courts, setCourts }) => {
   );
 };
 
-// Rekapan Match dengan Tombol Edit Bola
+// Rekapan Match dengan Tombol Edit Bola & Filter Nama
 const MatchRecap = ({ user, sessionId, isMember = false }) => {
   const [matches, setMatches] = useState([]);
   const [editingMatchId, setEditingMatchId] = useState(null);
   const [editBalls, setEditBalls] = useState(0);
+  const [selectedPlayerFilter, setSelectedPlayerFilter] = useState('');
+
+  useEffect(() => {
+    setSelectedPlayerFilter('');
+  }, [sessionId]);
 
   useEffect(() => {
     if (!db) return;
@@ -1608,6 +1613,21 @@ const MatchRecap = ({ user, sessionId, isMember = false }) => {
     return () => unsubscribe();
   }, [sessionId]);
 
+  const uniquePlayers = useMemo(() => {
+    const namesSet = new Set();
+    matches.forEach(m => {
+      (m.playerNames || []).forEach(name => {
+        if (name) namesSet.add(name);
+      });
+    });
+    return Array.from(namesSet).sort((a, b) => a.localeCompare(b));
+  }, [matches]);
+
+  const displayedMatches = useMemo(() => {
+    if (!selectedPlayerFilter) return matches;
+    return matches.filter(m => (m.playerNames || []).includes(selectedPlayerFilter));
+  }, [matches, selectedPlayerFilter]);
+
   const saveEditBola = async (matchId) => {
     if (!db || isMember) return;
     try {
@@ -1622,14 +1642,44 @@ const MatchRecap = ({ user, sessionId, isMember = false }) => {
 
   return (
     <div className="animate-in fade-in duration-300 space-y-3">
-      <div className="flex justify-between items-center bg-gray-800 text-white p-3 rounded-xl shadow">
-        <h3 className="font-bold text-sm">Rekapan Sesi</h3>
-        <span className="text-xs font-mono bg-gray-700 px-2 py-1 rounded">{matches.length} Laga</span>
+      {/* Filter Nama Pemain */}
+      <div className="bg-white p-3 rounded-xl shadow-sm border border-gray-200 flex items-center gap-2">
+        <select
+          value={selectedPlayerFilter}
+          onChange={(e) => setSelectedPlayerFilter(e.target.value)}
+          className="flex-1 p-2.5 border border-gray-300 rounded-lg text-xs font-semibold bg-gray-50 text-gray-800 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+        >
+          <option value="">-- Semua Pemain ({uniquePlayers.length}) --</option>
+          {uniquePlayers.map(name => (
+            <option key={name} value={name}>{name}</option>
+          ))}
+        </select>
+        {selectedPlayerFilter && (
+          <button
+            type="button"
+            onClick={() => setSelectedPlayerFilter('')}
+            className="bg-red-50 text-red-600 border border-red-200 hover:bg-red-100 px-3 py-2.5 rounded-lg text-xs font-bold flex items-center gap-1 transition whitespace-nowrap"
+          >
+            <Icon name="x" size={14} /> Hapus Filter
+          </button>
+        )}
       </div>
-      {matches.length === 0 ? (
-        <p className="text-center text-gray-500 py-8 bg-white rounded-xl border border-dashed text-sm">Belum ada laga selesai di sesi ini.</p>
+
+      <div className="flex justify-between items-center bg-gray-800 text-white p-3 rounded-xl shadow">
+        <h3 className="font-bold text-sm truncate pr-2">
+          {selectedPlayerFilter ? `Laga: ${selectedPlayerFilter}` : 'Rekapan Sesi'}
+        </h3>
+        <span className="text-xs font-mono bg-gray-700 px-2.5 py-1 rounded whitespace-nowrap">
+          {displayedMatches.length} Laga
+        </span>
+      </div>
+
+      {displayedMatches.length === 0 ? (
+        <p className="text-center text-gray-500 py-8 bg-white rounded-xl border border-dashed text-sm">
+          {selectedPlayerFilter ? `Tidak ada laga untuk ${selectedPlayerFilter}.` : 'Belum ada laga selesai di sesi ini.'}
+        </p>
       ) : (
-        matches.map(m => (
+        displayedMatches.map(m => (
           <div key={m.id} className="bg-white rounded-xl p-3.5 shadow-sm border border-gray-200 border-l-4 border-l-green-500">
             <div className="flex justify-between items-center mb-3">
               <span className="text-[10px] text-gray-500 font-medium bg-gray-100 px-2 py-1 rounded">Jam {new Date(m.timestamp || Date.now()).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})} • Lap {m.courtId}</span>
@@ -1664,13 +1714,13 @@ const MatchRecap = ({ user, sessionId, isMember = false }) => {
             <div className="grid grid-cols-2 gap-2 text-xs">
               <div className="bg-gray-50 p-2 rounded-lg">
                 <p className="font-bold text-gray-600 mb-1 border-b pb-1 text-[10px]">TIM A</p>
-                <p className="truncate">{safeString(m.playerNames?.[0])}</p>
-                <p className="truncate">{safeString(m.playerNames?.[1])}</p>
+                <p className={`truncate ${selectedPlayerFilter && m.playerNames?.[0] === selectedPlayerFilter ? 'font-bold text-blue-700' : ''}`}>{safeString(m.playerNames?.[0])}</p>
+                <p className={`truncate ${selectedPlayerFilter && m.playerNames?.[1] === selectedPlayerFilter ? 'font-bold text-blue-700' : ''}`}>{safeString(m.playerNames?.[1])}</p>
               </div>
               <div className="bg-gray-50 p-2 rounded-lg">
                 <p className="font-bold text-gray-600 mb-1 border-b pb-1 text-[10px]">TIM B</p>
-                <p className="truncate">{safeString(m.playerNames?.[2])}</p>
-                <p className="truncate">{safeString(m.playerNames?.[3])}</p>
+                <p className={`truncate ${selectedPlayerFilter && m.playerNames?.[2] === selectedPlayerFilter ? 'font-bold text-blue-700' : ''}`}>{safeString(m.playerNames?.[2])}</p>
+                <p className={`truncate ${selectedPlayerFilter && m.playerNames?.[3] === selectedPlayerFilter ? 'font-bold text-blue-700' : ''}`}>{safeString(m.playerNames?.[3])}</p>
               </div>
             </div>
           </div>
